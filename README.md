@@ -17,7 +17,11 @@ hometask-blockchain/
 │
 ├── models/
 │   ├── blockchain.js             # Block, Transaction, Blockchain domain classes
-│   └── index.js                  # Singleton instance + demo data seeding
+│   └── index.js                  # Singleton instance + load-on-boot + auto-save hooks + demo seed
+│
+├── services/
+│   ├── wallet.service.js         # secp256k1 key-pair generation via Node crypto
+│   └── persistence.service.js    # save / load / clear — atomic JSON snapshots
 │
 ├── utils/
 │   ├── logger.js                 # Levelled logger (error / warn / info / debug)
@@ -36,6 +40,7 @@ hometask-blockchain/
 │   ├── index.js                  # Aggregates all /api sub-routes
 │   ├── blockchain.routes.js      # /api/chain
 │   ├── transaction.routes.js     # /api/transactions
+│   ├── wallet.routes.js          # /api/wallets
 │   ├── mining.routes.js          # /api/mine
 │   ├── balance.routes.js         # /api/balance
 │   ├── stats.routes.js           # /api/stats
@@ -44,6 +49,7 @@ hometask-blockchain/
 ├── controllers/
 │   ├── blockchain.controller.js
 │   ├── transaction.controller.js
+│   ├── wallet.controller.js
 │   ├── mining.controller.js
 │   ├── balance.controller.js
 │   └── stats.controller.js
@@ -52,18 +58,21 @@ hometask-blockchain/
 │   ├── api/
 │   │   ├── client.js             # Axios instance with request/response interceptors
 │   │   ├── endpoints.js          # All API URL constants
-│   │   └── blockchain.api.js     # Typed fetch functions (fetchChain, addTransaction…)
+│   │   ├── blockchain.api.js     # Typed fetch functions (fetchChain, addTransaction…)
+│   │   └── wallet.api.js         # createWallet
 │   ├── hooks/
 │   │   ├── useBlockchain.js      # Polls /api/chain + /api/stats, returns state
 │   │   └── usePolling.js         # Reusable interval-based polling hook
 │   ├── utils/
 │   │   ├── formatters.js         # truncateHash, formatTimestamp, formatAmount
-│   │   └── helpers.js            # isPositiveNumber, groupTransactionsByBlock, etc.
+│   │   ├── helpers.js            # isPositiveNumber, groupTransactionsByBlock, etc.
+│   │   └── crypto.js             # signTransaction + computeTransactionHash (shared with backend)
 │   ├── constants/
 │   │   └── index.js              # POLL_INTERVAL_MS, DEFAULT_MINER_ADDRESS, enums
 │   ├── components/
 │   │   ├── BlockchainViewer.js
 │   │   ├── TransactionForm.js
+│   │   ├── Wallet.js             # Owns key pair locally, never sends private key
 │   │   ├── StatsPanel.js
 │   │   ├── Header.js
 │   │   └── ErrorBoundary.js      # React class error boundary
@@ -72,6 +81,7 @@ hometask-blockchain/
 │
 ├── blockchain.js                 # Backward-compat re-export → models/blockchain.js
 ├── server.js                     # Entry point — wires middleware, routes, starts server
+├── .env.example                  # Documented env vars (PORT, persistence, demo seed)
 └── package.json
 ```
 
@@ -88,7 +98,11 @@ hometask-blockchain/
 
 ```bash
 npm install
+cp .env.example .env   # the defaults work out of the box
 ```
+
+See `.env.example` for the full list of variables (the new persistence and demo-seed
+toggles are documented under [Changes › New / changed environment variables](#new--changed-environment-variables)).
 
 ### Run in Development
 
@@ -277,14 +291,16 @@ code that was bundled in `libs/`.
 
 ### Task 2 — Blockchain persistence
 
-- `services/persistence.service.js` exposes `save(blockchain)`, `load(blockchain)`, and
-  `clear()`. Writes are atomic (`*.tmp` + `rename`) and serialised through a single-flight
-  queue so concurrent saves never race on the temp file. The file schema is documented in
-  a JSDoc header on the module.
-- `models/index.js` calls `load()` on startup. When a snapshot is restored, demo seeding is
-  skipped; otherwise demo data is seeded only when `SEED_DEMO_DATA=true`. Demo seeding now
-  generates real key pairs and produces signed transactions so the seeded chain passes
-  `isChainValid()`.
+- `services/persistence.service.js` exposes `save(blockchain)`, `load()`, and `clear()`.
+  `load()` returns either `null` (file missing, corrupt, structurally invalid, or fails
+  the integrity check) or `{ chain, pendingTransactions, difficulty, miningReward }` of
+  fully rehydrated `Block` / `Transaction` instances. Writes are atomic (`*.tmp` +
+  `rename`) and serialised through a single-flight queue so concurrent saves never race on
+  the temp file. The file schema is documented in a JSDoc header on the module.
+- `models/index.js` calls `load()` on startup and applies the returned snapshot to the
+  singleton. When a snapshot is restored, demo seeding is skipped; otherwise demo data is
+  seeded only when `SEED_DEMO_DATA=true`. Demo seeding now generates real key pairs and
+  produces signed transactions so the seeded chain passes `isChainValid()`.
 - Persistence is hooked onto the singleton in `models/index.js` by wrapping
   `addTransaction` and `minePendingTransactions` — controllers and `server.js` stay free of
   any disk-I/O concerns, per the task rules.
