@@ -1,0 +1,211 @@
+/**
+ * Blockchain persistence layer.
+ *
+ * Persists the in-memory Blockchain singleton to a plain JSON file so that chain state
+ * survives a server restart. All file I/O is wrapped in try/catch — a persistence failure
+ * must never crash the process.
+ *
+ * File shape (blockchain.json):
+ * {
+ *   "version": 1,                  // schema version, increment on breaking changes
+ *   "savedAt": 1700000000000,      // ms since epoch when the snapshot was written
+ *   "difficulty": 2,
+ *   "miningReward": 100,
+ *   "chain": [
+ *     {
+ *       "timestamp": 0,
+ *       "previousHash": "0",
+ *       "hash": "...",
+ *       "nonce": 0,
+ *       "transactions": [
+ *         { "fromAddress": "...", "toAddress": "...", "amount": 100,
+ *           "timestamp": 1700000000000, "signature": "..." }
+ *       ]
+ *     }
+ *   ],
+ *   "pendingTransactions": [ ...same shape as transactions... ]
+ * }
+ */
+
+const fs = require('fs/promises');
+const path = require('path');
+
+const config = require('../config');
+const logger = require('../utils/logger');
+const { Block, Transaction } = require('../models/blockchain');
+
+const SCHEMA_VERSION = 1;
+
+// Serialises concurrent save() calls so two writers never race on the same tmp file.
+let saveQueue = Promise.resolve();
+
+const resolveFilePath = () => {
+  const configured = config.persistence.filePath;
+  return path.isAbsolute(configured)
+    ? configured
+    : path.join(process.cwd(), configured);
+};
+
+/**
+ * Serialises the blockchain to a JSON file. Writes atomically via a temp file + rename so
+ * a crash mid-write cannot leave a half-written snapshot on disk.
+ *
+ * @param {import('../models/blockchain').Blockchain} blockchain
+ * @returns {Promise<boolean>} true if the snapshot was written, false on any failure
+ */
+const save = (blockchain) => {
+  const snapshot = {
+    version: SCHEMA_VERSION,
+    savedAt: Date.now(),
+    difficulty: blockchain.difficulty,
+    miningReward: blockchain.miningReward,
+    chain: blockchain.chain.map(serialiseBlock),
+    pendingTransactions: blockchain.pendingTransactions.map(serialiseTransaction),
+  };
+
+  const next = saveQueue.then(() => writeSnapshot(snapshot));
+  // keep the queue alive even on rejection so subsequent saves still run
+  saveQueue = next.catch(() => {});
+  return next;
+};
+
+const writeSnapshot = async (snapshot) => {
+  const filePath = resolveFilePath();
+  const tmpPath = `${filePath}.tmp`;
+  try {
+    await fs.writeFile(tmpPath, JSON.stringify(snapshot), 'utf8');
+    await fs.rename(tmpPath, filePath);
+    logger.debug(`Persisted blockchain snapshot (${snapshot.chain.length} blocks)`);
+    return true;
+  } catch (err) {
+    logger.error(`Failed to persist blockchain: ${err.message}`);
+    try {
+      await fs.unlink(tmpPath);
+    } catch {
+      // tmp file may not exist – ignore
+    }
+    return false;
+  }
+};
+
+/**
+ * Loads a previously persisted snapshot and rehydrates Block/Transaction instances.
+ *
+ * Returns `null` (and logs a warning) for any of the recoverable failure modes:
+ *   - file does not exist
+ *   - file contains invalid JSON
+ *   - snapshot is structurally invalid
+ *   - rehydrated chain fails isChainValid()
+ *
+ * @param {import('../models/blockchain').Blockchain} blockchainInstance
+ * @returns {Promise<boolean>} true if state was restored onto `blockchainInstance`
+ */
+const load = async (blockchainInstance) => {
+  const filePath = resolveFilePath();
+
+  let raw;
+  try {
+    raw = await fs.readFile(filePath, 'utf8');
+  } catch (err) {
+    if (err.code === 'ENOENT') {
+      logger.info('No persisted blockchain found, starting fresh');
+    } else {
+      logger.warn(`Failed to read persisted blockchain (${err.message}), starting fresh`);
+    }
+    return false;
+  }
+
+  let snapshot;
+  try {
+    snapshot = JSON.parse(raw);
+  } catch (err) {
+    logger.warn(`Persisted blockchain is corrupt (${err.message}), starting fresh`);
+    return false;
+  }
+
+  if (!isStructurallyValid(snapshot)) {
+    logger.warn('Persisted blockchain failed structural validation, starting fresh');
+    return false;
+  }
+
+  try {
+    blockchainInstance.chain = snapshot.chain.map(deserialiseBlock);
+    blockchainInstance.pendingTransactions =
+      snapshot.pendingTransactions.map(deserialiseTransaction);
+    blockchainInstance.difficulty = snapshot.difficulty;
+    blockchainInstance.miningReward = snapshot.miningReward;
+  } catch (err) {
+    logger.warn(`Failed to rehydrate blockchain (${err.message}), starting fresh`);
+    return false;
+  }
+
+  if (!blockchainInstance.isChainValid()) {
+    logger.warn('Persisted blockchain failed integrity check, starting fresh');
+    blockchainInstance.chain = [blockchainInstance.createGenesisBlock()];
+    blockchainInstance.pendingTransactions = [];
+    return false;
+  }
+
+  logger.info(
+    `Restored blockchain (${blockchainInstance.chain.length} blocks, ${blockchainInstance.pendingTransactions.length} pending)`
+  );
+  return true;
+};
+
+/**
+ * Deletes the persisted snapshot. Useful for tests / resetting state.
+ * @returns {Promise<boolean>}
+ */
+const clear = async () => {
+  const filePath = resolveFilePath();
+  try {
+    await fs.unlink(filePath);
+    logger.info('Cleared persisted blockchain snapshot');
+    return true;
+  } catch (err) {
+    if (err.code === 'ENOENT') return true;
+    logger.error(`Failed to clear blockchain snapshot: ${err.message}`);
+    return false;
+  }
+};
+
+const serialiseTransaction = (tx) => ({
+  fromAddress: tx.fromAddress,
+  toAddress: tx.toAddress,
+  amount: tx.amount,
+  timestamp: tx.timestamp,
+  signature: tx.signature,
+});
+
+const serialiseBlock = (block) => ({
+  timestamp: block.timestamp,
+  previousHash: block.previousHash,
+  hash: block.hash,
+  nonce: block.nonce,
+  transactions: block.transactions.map(serialiseTransaction),
+});
+
+const deserialiseTransaction = (raw) => {
+  const tx = new Transaction(raw.fromAddress, raw.toAddress, raw.amount, raw.timestamp);
+  tx.signature = raw.signature || '';
+  return tx;
+};
+
+const deserialiseBlock = (raw) => {
+  const txs = (raw.transactions || []).map(deserialiseTransaction);
+  const block = new Block(raw.timestamp, txs, raw.previousHash);
+  block.nonce = raw.nonce;
+  block.hash = raw.hash;
+  return block;
+};
+
+const isStructurallyValid = (snapshot) =>
+  snapshot &&
+  typeof snapshot === 'object' &&
+  snapshot.version === SCHEMA_VERSION &&
+  Array.isArray(snapshot.chain) &&
+  Array.isArray(snapshot.pendingTransactions) &&
+  typeof snapshot.difficulty === 'number' &&
+  typeof snapshot.miningReward === 'number';
+
+module.exports = { save, load, clear, SCHEMA_VERSION };

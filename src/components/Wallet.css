@@ -1,0 +1,125 @@
+.wallet {
+  background: rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(10px);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-radius: 16px;
+  padding: 24px;
+  margin-bottom: 20px;
+  color: #fff;
+}
+
+.wallet-empty {
+  margin: 0 0 16px 0;
+  color: rgba(255, 255, 255, 0.7);
+  font-size: 0.95rem;
+}
+
+.wallet-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.wallet-row:last-of-type {
+  border-bottom: none;
+}
+
+.wallet-label {
+  min-width: 110px;
+  font-size: 0.85rem;
+  color: rgba(255, 255, 255, 0.65);
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+}
+
+.wallet-value {
+  flex: 1;
+  font-size: 0.95rem;
+  word-break: break-all;
+}
+
+.wallet-value.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85rem;
+}
+
+.wallet-private-key {
+  color: #ffd479;
+}
+
+.wallet-link {
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  color: #fff;
+  padding: 4px 10px;
+  font-size: 0.75rem;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s;
+}
+
+.wallet-link:hover {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+.wallet-warning {
+  margin-top: 14px;
+  padding: 10px 12px;
+  background: rgba(255, 196, 0, 0.1);
+  border-left: 3px solid #ffc400;
+  font-size: 0.8rem;
+  color: rgba(255, 255, 255, 0.85);
+  border-radius: 4px;
+}
+
+.wallet-error {
+  margin-top: 12px;
+  padding: 10px 12px;
+  background: rgba(255, 80, 80, 0.15);
+  border-left: 3px solid #ff5050;
+  border-radius: 4px;
+  font-size: 0.9rem;
+  color: #ffbcbc;
+}
+
+.wallet-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 16px;
+}
+
+.wallet-primary-button,
+.wallet-secondary-button {
+  flex: 1;
+  padding: 10px 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.9rem;
+  transition: transform 0.1s, opacity 0.15s;
+}
+
+.wallet-primary-button {
+  background: linear-gradient(135deg, #6e8efb, #a777e3);
+  color: #fff;
+  border: none;
+}
+
+.wallet-secondary-button {
+  background: transparent;
+  color: #fff;
+  border: 1px solid rgba(255, 255, 255, 0.3);
+}
+
+.wallet-primary-button:hover:not(:disabled),
+.wallet-secondary-button:hover:not(:disabled) {
+  transform: translateY(-1px);
+}
+
+.wallet-primary-button:disabled,
+.wallet-secondary-button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
