@@ -40,7 +40,7 @@ app.use(errorHandler);
 
 // ── Start server ───────────────────────────────────────────────────────────────
 const server = app.listen(config.port, () => {
-  logger.sysinfo(`Environment : ${config.env}`);
+  logger.info(`Environment : ${config.env}`);
   logger.info(`Server      : http://localhost:${config.port}`);
   logger.info(`API         : http://localhost:${config.port}/api`);
 });
