@@ -63,7 +63,13 @@ const seedDemoData = () => {
  */
 const bootstrap = async () => {
   if (config.persistence.enabled) {
-    const restored = await persistence.load(blockchain);
+    const restored = await persistence.load();
+    if (restored) {
+      blockchain.chain = restored.chain;
+      blockchain.pendingTransactions = restored.pendingTransactions;
+      blockchain.difficulty = restored.difficulty;
+      blockchain.miningReward = restored.miningReward;
+    }
     installPersistenceHooks();
     if (restored) return;
   }

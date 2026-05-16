@@ -89,7 +89,8 @@ const writeSnapshot = async (snapshot) => {
 };
 
 /**
- * Loads a previously persisted snapshot and rehydrates Block/Transaction instances.
+ * Loads a previously persisted snapshot and returns rehydrated Block/Transaction instances
+ * alongside the difficulty / miningReward.
  *
  * Returns `null` (and logs a warning) for any of the recoverable failure modes:
  *   - file does not exist
@@ -97,10 +98,16 @@ const writeSnapshot = async (snapshot) => {
  *   - snapshot is structurally invalid
  *   - rehydrated chain fails isChainValid()
  *
- * @param {import('../models/blockchain').Blockchain} blockchainInstance
- * @returns {Promise<boolean>} true if state was restored onto `blockchainInstance`
+ * Callers are responsible for applying the returned state onto a Blockchain instance.
+ *
+ * @returns {Promise<null | {
+ *   chain: import('../models/blockchain').Block[],
+ *   pendingTransactions: import('../models/blockchain').Transaction[],
+ *   difficulty: number,
+ *   miningReward: number
+ * }>}
  */
-const load = async (blockchainInstance) => {
+const load = async () => {
   const filePath = resolveFilePath();
 
   let raw;
@@ -112,7 +119,7 @@ const load = async (blockchainInstance) => {
     } else {
       logger.warn(`Failed to read persisted blockchain (${err.message}), starting fresh`);
     }
-    return false;
+    return null;
   }
 
   let snapshot;
@@ -120,36 +127,46 @@ const load = async (blockchainInstance) => {
     snapshot = JSON.parse(raw);
   } catch (err) {
     logger.warn(`Persisted blockchain is corrupt (${err.message}), starting fresh`);
-    return false;
+    return null;
   }
 
   if (!isStructurallyValid(snapshot)) {
     logger.warn('Persisted blockchain failed structural validation, starting fresh');
-    return false;
+    return null;
   }
 
+  let chain;
+  let pendingTransactions;
   try {
-    blockchainInstance.chain = snapshot.chain.map(deserialiseBlock);
-    blockchainInstance.pendingTransactions =
-      snapshot.pendingTransactions.map(deserialiseTransaction);
-    blockchainInstance.difficulty = snapshot.difficulty;
-    blockchainInstance.miningReward = snapshot.miningReward;
+    chain = snapshot.chain.map(deserialiseBlock);
+    pendingTransactions = snapshot.pendingTransactions.map(deserialiseTransaction);
   } catch (err) {
     logger.warn(`Failed to rehydrate blockchain (${err.message}), starting fresh`);
-    return false;
+    return null;
   }
 
-  if (!blockchainInstance.isChainValid()) {
+  // Integrity-check the chain using the same logic the live Blockchain uses. We borrow a
+  // throw-away instance rather than duplicate the validation here so the rules stay in
+  // one place.
+  const { Blockchain } = require('../models/blockchain');
+  const probe = new Blockchain(snapshot.difficulty, snapshot.miningReward);
+  probe.chain = chain;
+  probe.pendingTransactions = pendingTransactions;
+  if (!probe.isChainValid()) {
     logger.warn('Persisted blockchain failed integrity check, starting fresh');
-    blockchainInstance.chain = [blockchainInstance.createGenesisBlock()];
-    blockchainInstance.pendingTransactions = [];
-    return false;
+    return null;
   }
 
   logger.info(
-    `Restored blockchain (${blockchainInstance.chain.length} blocks, ${blockchainInstance.pendingTransactions.length} pending)`
+    `Restored blockchain (${chain.length} blocks, ${pendingTransactions.length} pending)`
   );
-  return true;
+
+  return {
+    chain,
+    pendingTransactions,
+    difficulty: snapshot.difficulty,
+    miningReward: snapshot.miningReward,
+  };
 };
 
 /**
