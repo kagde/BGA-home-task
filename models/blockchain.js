@@ -1,13 +1,31 @@
+/**
+ * Domain model for the in-memory blockchain.
+ *
+ * Three classes:
+ *   - Block        — header (timestamp, previousHash, nonce, hash) + an ordered list of
+ *                    Transaction instances.
+ *   - Transaction  — value transfer between two secp256k1 public keys, signed by the sender.
+ *   - Blockchain   — append-only ledger of Blocks with proof-of-work mining and signature
+ *                    enforcement on every non-coinbase transaction.
+ *
+ * Cryptography: secp256k1 ECDSA via the `elliptic` package. Public keys are stored in their
+ * uncompressed `04`-prefixed hex form (130 chars) and serve as wallet addresses.
+ */
+
 const crypto = require('crypto');
 const EC = require('elliptic').ec;
 
 const ec = new EC('secp256k1');
 
+/**
+ * A single block in the chain. Once `mineBlock` has set the hash, the block is immutable in
+ * spirit — any field mutation will be caught by `Blockchain.isChainValid`.
+ */
 class Block {
   /**
-   * @param {number} timestamp
-   * @param {Transaction[]} transactions
-   * @param {string} previousHash
+   * @param {number} timestamp - block creation time in ms since epoch (0 for the genesis block)
+   * @param {Transaction[]} transactions - ordered list of transactions to include
+   * @param {string} [previousHash=''] - hex hash of the prior block (`'0'` for genesis)
    */
   constructor(timestamp, transactions, previousHash = '') {
     this.timestamp = timestamp;
@@ -17,6 +35,11 @@ class Block {
     this.hash = this.calculateHash();
   }
 
+  /**
+   * Computes the SHA-256 over the canonical block payload (previousHash + timestamp +
+   * JSON-serialised transactions + nonce). Any mutation invalidates the chain.
+   * @returns {string} hex digest
+   */
   calculateHash() {
     return crypto
       .createHash('sha256')
@@ -29,6 +52,11 @@ class Block {
       .digest('hex');
   }
 
+  /**
+   * Proof-of-work loop. Increments `nonce` until `hash` starts with `difficulty` zero
+   * nibbles.
+   * @param {number} difficulty - number of leading hex `0` characters required
+   */
   mineBlock(difficulty) {
     const target = '0'.repeat(difficulty);
 
@@ -38,17 +66,27 @@ class Block {
     }
   }
 
+  /**
+   * @returns {boolean} true when every transaction in the block individually passes
+   *   `Transaction.isValid`
+   */
   hasValidTransactions() {
     return this.transactions.every((tx) => tx.isValid());
   }
 }
 
+/**
+ * A value transfer signed by the sender's private key. Coinbase transactions (mining
+ * rewards) use `fromAddress === null` and skip signature checks — they are minted by the
+ * protocol rather than authorised by a user.
+ */
 class Transaction {
   /**
    * @param {string|null} fromAddress - sender public key (hex). `null` for coinbase / mining-reward tx.
    * @param {string} toAddress - recipient public key (hex)
-   * @param {number} amount
-   * @param {number} [timestamp] - optional explicit timestamp (used when reconstructing a client-signed tx)
+   * @param {number} amount - positive number; rejected by `Blockchain.addTransaction` if not > 0
+   * @param {number} [timestamp] - optional explicit timestamp (used when reconstructing a
+   *   client-signed tx so the server hashes the exact same bytes the client signed)
    */
   constructor(fromAddress, toAddress, amount, timestamp) {
     this.fromAddress = fromAddress;
@@ -59,7 +97,10 @@ class Transaction {
   }
 
   /**
-   * SHA-256 over the canonical signable payload. The signature is computed over this hash.
+   * SHA-256 over the canonical signable payload (`fromAddress + toAddress + amount +
+   * timestamp`). The signature is computed over this hash. Both the backend and the
+   * browser-side signer must produce byte-identical input here, which is why every field is
+   * `String(...)`-coerced.
    * @returns {string} hex-encoded SHA-256 digest
    */
   calculateHash() {
@@ -70,8 +111,10 @@ class Transaction {
   }
 
   /**
-   * Signs the transaction hash with the given private key.
+   * Signs the transaction hash with the supplied private key. Refuses to sign for a
+   * different sender than `this.fromAddress` to prevent accidental impersonation.
    * @param {string} privateKeyHex - 32-byte secp256k1 private key in hex
+   * @throws {Error} when the derived public key doesn't match `fromAddress`
    */
   signTransaction(privateKeyHex) {
     const keyPair = ec.keyFromPrivate(privateKeyHex, 'hex');
@@ -85,8 +128,9 @@ class Transaction {
   }
 
   /**
-   * Verifies the transaction signature against `fromAddress`.
-   * @returns {boolean} true when valid (or when this is a coinbase / mining-reward tx)
+   * Verifies the ECDSA signature against `fromAddress`. Returns `true` unconditionally for
+   * coinbase transactions (`fromAddress === null`) since they have no sender to sign them.
+   * @returns {boolean} true when the signature is valid (or when this is a coinbase tx)
    */
   isValid() {
     if (this.fromAddress === null) return true;
@@ -102,7 +146,15 @@ class Transaction {
   }
 }
 
+/**
+ * Append-only ledger. Maintains a chain of mined Blocks plus a pool of pending
+ * transactions that are bundled into the next mined block.
+ */
 class Blockchain {
+  /**
+   * @param {number} [difficulty=2] - proof-of-work difficulty in leading hex zeros
+   * @param {number} [miningReward=100] - coinbase amount granted to each successful miner
+   */
   constructor(difficulty, miningReward) {
     this.chain = [this.createGenesisBlock()];
     this.difficulty = difficulty || 2;
@@ -110,16 +162,26 @@ class Blockchain {
     this.miningReward = miningReward || 100;
   }
 
+  /**
+   * Builds the deterministic genesis block. Using a fixed timestamp (0) keeps the genesis
+   * hash deterministic across runs so different processes can compare chains directly.
+   * @returns {Block}
+   */
   createGenesisBlock() {
     return new Block(0, [], '0');
   }
 
+  /** @returns {Block} the most recently mined block */
   getLatestBlock() {
     return this.chain[this.chain.length - 1];
   }
 
   /**
-   * Bundles the current pending transactions plus a coinbase reward into a new mined block.
+   * Bundles the current pending transactions plus a coinbase reward into a new mined block,
+   * appends it to the chain, and clears the pending pool.
+   * @param {string} miningRewardAddress - public key that should receive the coinbase reward
+   * @returns {Block} the freshly mined block
+   * @throws {Error} when `miningRewardAddress` is missing
    */
   minePendingTransactions(miningRewardAddress) {
     if (!miningRewardAddress) {
@@ -143,8 +205,11 @@ class Blockchain {
   }
 
   /**
-   * Adds a signed transaction to the pending pool. Throws if the transaction is malformed,
-   * unsigned, or its signature fails verification.
+   * Adds a signed transaction to the pending pool. Rejects any tx that is malformed,
+   * unsigned, fails signature verification, or carries a non-positive amount.
+   * @param {Transaction} transaction
+   * @returns {Transaction} the accepted transaction
+   * @throws {Error} with a human-readable message for each rejection reason
    */
   addTransaction(transaction) {
     if (!transaction.fromAddress || !transaction.toAddress) {
@@ -168,7 +233,11 @@ class Blockchain {
   }
 
   /**
-   * Sums all confirmed credits/debits for an address across the chain.
+   * Sums all confirmed credits and debits for the given address across the whole chain.
+   * Pending (un-mined) transactions are intentionally NOT included — they are only
+   * effective once mined into a block.
+   * @param {string} address - public key (hex) to look up
+   * @returns {number}
    */
   getBalanceOfAddress(address) {
     let balance = 0;
@@ -183,6 +252,13 @@ class Blockchain {
     return balance;
   }
 
+  /**
+   * Walks the chain confirming three invariants per block:
+   *   1. Every transaction in the block individually verifies (`hasValidTransactions`).
+   *   2. The block's stored hash equals a fresh recomputation of its hash.
+   *   3. The block's `previousHash` equals the prior block's hash.
+   * @returns {boolean}
+   */
   isChainValid() {
     for (let i = 1; i < this.chain.length; i++) {
       const current = this.chain[i];
@@ -196,6 +272,10 @@ class Blockchain {
     return true;
   }
 
+  /**
+   * @returns {Transaction[]} a flat list of every confirmed transaction across all blocks,
+   *   in chain order. Pending transactions are not included.
+   */
   getAllTransactions() {
     return this.chain.flatMap((block) => block.transactions);
   }

@@ -6,6 +6,24 @@ import { truncateHash } from '../utils/formatters';
 
 const COPY_FEEDBACK_MS = 1500;
 
+/**
+ * Owns a single wallet (public + private key pair) entirely in local React state and
+ * surfaces it to the parent through the `onWalletChange` callback.
+ *
+ * Behaviour:
+ *   - Clicking "Create Wallet" calls `POST /api/wallets` once; the private key is held in
+ *     state and rendered behind a Reveal/Hide toggle. The private key is never sent back
+ *     to the server.
+ *   - While a wallet is loaded, the balance is polled from `GET /api/balance/:address`
+ *     every 5 seconds so the displayed value stays close to live.
+ *   - "Clear" forgets the wallet (parent gets `null`); "New Wallet" replaces it. There is
+ *     no client-side persistence — refreshing the tab loses the key. This is intentional
+ *     and documented in the README's "Known limitations" section.
+ *
+ * @param {object} props
+ * @param {(wallet: { publicKey: string, privateKey: string } | null) => void} props.onWalletChange
+ *   - invoked whenever the active wallet changes, including with `null` on clear
+ */
 const Wallet = ({ onWalletChange }) => {
   const [wallet, setWallet] = useState(null);
   const [balance, setBalance] = useState(null);
@@ -14,6 +32,12 @@ const Wallet = ({ onWalletChange }) => {
   const [revealKey, setRevealKey] = useState(false);
   const [copiedField, setCopiedField] = useState('');
 
+  /**
+   * Fetches the on-chain balance for the given address. Errors are swallowed (and logged
+   * to the console) because a transient API failure should not blank out the last known
+   * good balance shown to the user.
+   * @param {string} address
+   */
   const refreshBalance = useCallback(async (address) => {
     try {
       const data = await fetchBalance(address);
@@ -37,6 +61,7 @@ const Wallet = ({ onWalletChange }) => {
     return () => clearInterval(id);
   }, [wallet, refreshBalance]);
 
+  /** Requests a brand-new key pair from the backend and adopts it as the active wallet. */
   const handleCreate = async () => {
     setLoading(true);
     setError('');
@@ -52,12 +77,20 @@ const Wallet = ({ onWalletChange }) => {
     }
   };
 
+  /** Forgets the wallet locally. The corresponding key pair is unrecoverable afterwards. */
   const handleClear = () => {
     setWallet(null);
     setBalance(null);
     setRevealKey(false);
   };
 
+  /**
+   * Copies a wallet field (address or private key) to the clipboard and briefly flashes
+   * a "Copied!" label. Silent when the clipboard API is unavailable (e.g. non-secure
+   * contexts) so the UI doesn't surface noisy errors.
+   * @param {'address'|'private'} label - which field is being copied, drives the flash text
+   * @param {string} value - the text to write to the clipboard
+   */
   const handleCopy = async (label, value) => {
     try {
       await navigator.clipboard.writeText(value);

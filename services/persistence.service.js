@@ -39,6 +39,11 @@ const SCHEMA_VERSION = 1;
 // Serialises concurrent save() calls so two writers never race on the same tmp file.
 let saveQueue = Promise.resolve();
 
+/**
+ * Resolves the configured snapshot path. Relative paths are anchored at the current
+ * working directory (i.e. the project root when started via the npm scripts).
+ * @returns {string} absolute path to the snapshot file
+ */
 const resolveFilePath = () => {
   const configured = config.persistence.filePath;
   return path.isAbsolute(configured)
@@ -69,6 +74,14 @@ const save = (blockchain) => {
   return next;
 };
 
+/**
+ * Performs the actual atomic write: serialise → write to `*.tmp` → rename onto the final
+ * path. The rename is atomic on POSIX filesystems, so the snapshot file is never observed
+ * in a half-written state. Errors are logged and swallowed so persistence failures cannot
+ * crash the server.
+ * @param {object} snapshot - already-serialised snapshot, matching the file shape doc
+ * @returns {Promise<boolean>} true on success, false on any error
+ */
 const writeSnapshot = async (snapshot) => {
   const filePath = resolveFilePath();
   const tmpPath = `${filePath}.tmp`;
@@ -186,6 +199,11 @@ const clear = async () => {
   }
 };
 
+/**
+ * Reduces a Transaction instance to its on-disk shape (only the persisted fields, none of
+ * the prototype methods).
+ * @param {import('../models/blockchain').Transaction} tx
+ */
 const serialiseTransaction = (tx) => ({
   fromAddress: tx.fromAddress,
   toAddress: tx.toAddress,
@@ -194,6 +212,10 @@ const serialiseTransaction = (tx) => ({
   signature: tx.signature,
 });
 
+/**
+ * Reduces a Block instance to its on-disk shape, including its serialised transactions.
+ * @param {import('../models/blockchain').Block} block
+ */
 const serialiseBlock = (block) => ({
   timestamp: block.timestamp,
   previousHash: block.previousHash,
@@ -202,12 +224,24 @@ const serialiseBlock = (block) => ({
   transactions: block.transactions.map(serialiseTransaction),
 });
 
+/**
+ * Reconstructs a Transaction instance from a serialised snapshot entry. The constructor's
+ * optional `timestamp` arg is used so the rehydrated tx hashes identically to the original,
+ * which is what makes signature verification work after a restart.
+ * @returns {import('../models/blockchain').Transaction}
+ */
 const deserialiseTransaction = (raw) => {
   const tx = new Transaction(raw.fromAddress, raw.toAddress, raw.amount, raw.timestamp);
   tx.signature = raw.signature || '';
   return tx;
 };
 
+/**
+ * Reconstructs a Block instance. The constructor would normally recompute `hash` from the
+ * fresh payload; we overwrite `nonce` and `hash` from the stored values so chain integrity
+ * checks see the same hash that was originally mined.
+ * @returns {import('../models/blockchain').Block}
+ */
 const deserialiseBlock = (raw) => {
   const txs = (raw.transactions || []).map(deserialiseTransaction);
   const block = new Block(raw.timestamp, txs, raw.previousHash);
@@ -216,6 +250,13 @@ const deserialiseBlock = (raw) => {
   return block;
 };
 
+/**
+ * Shallow shape validation for a parsed snapshot. Catches the easy mistakes (missing
+ * fields, wrong types, unknown schema version) before we attempt to rehydrate. A snapshot
+ * that passes this check can still fail the full integrity check inside `load`.
+ * @param {unknown} snapshot
+ * @returns {boolean}
+ */
 const isStructurallyValid = (snapshot) =>
   snapshot &&
   typeof snapshot === 'object' &&

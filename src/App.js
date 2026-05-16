@@ -14,9 +14,13 @@ function App() {
   const { chain, stats, loading, error, refresh } = useBlockchain();
   const [wallet, setWallet] = useState(null);
 
+  /**
+   * Mines the pending pool into a new block. The coinbase reward is routed to the loaded
+   * wallet when one is available so mining feels rewarding in the UI; otherwise we fall
+   * back to a labelled placeholder address.
+   */
   const handleMine = async () => {
     try {
-      // Reward miners that have a loaded wallet; otherwise fall back to a labelled address.
       await mineBlock(wallet?.publicKey || 'miner1');
       await refresh();
     } catch (err) {
@@ -24,6 +28,11 @@ function App() {
     }
   };
 
+  /**
+   * Callback handed to <Wallet>. Receives the newly-created wallet (or `null` on clear)
+   * and stores it in App state so <TransactionForm> can sign with it.
+   * @param {{ publicKey: string, privateKey: string } | null} next
+   */
   const handleWalletChange = useCallback((next) => {
     setWallet(next);
   }, []);

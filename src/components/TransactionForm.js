@@ -5,8 +5,15 @@ import ENDPOINTS from '../api/endpoints';
 import { signTransaction } from '../utils/crypto';
 
 /**
- * Builds and submits a signed transaction. The active wallet is supplied by the parent;
- * if no wallet is loaded the form is disabled because the chain rejects unsigned txs.
+ * Captures recipient + amount input, signs the transaction client-side with the active
+ * wallet's private key, and submits it to `POST /api/transactions`. The private key is
+ * read from props but never propagated upward or sent over the network.
+ *
+ * @param {object} props
+ * @param {{ publicKey: string, privateKey: string } | null} props.wallet
+ *   - the active wallet; when null the form is disabled with a guidance message
+ * @param {() => void} [props.onTransactionAdded]
+ *   - parent callback fired after a successful submission so it can refresh its view
  */
 const TransactionForm = ({ wallet, onTransactionAdded }) => {
   const [formData, setFormData] = useState({ toAddress: '', amount: '' });
@@ -15,11 +22,18 @@ const TransactionForm = ({ wallet, onTransactionAdded }) => {
 
   const walletReady = Boolean(wallet?.privateKey && wallet?.publicKey);
 
+  /** Controlled-input change handler that also clears any lingering status message. */
   const handleChange = (e) => {
     setFormData({ ...formData, [e.target.name]: e.target.value });
     setMessage('');
   };
 
+  /**
+   * Validates the form, builds a canonical transaction object, signs it locally with the
+   * wallet's private key, and POSTs the result. The signing call is synchronous (no
+   * network round-trip) so the private key never leaves the page.
+   * @param {React.FormEvent<HTMLFormElement>} e
+   */
   const handleSubmit = async (e) => {
     e.preventDefault();
     if (!walletReady) {

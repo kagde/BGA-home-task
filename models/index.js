@@ -1,9 +1,21 @@
+/**
+ * Process-wide Blockchain singleton plus its boot lifecycle:
+ *   1. construct an empty Blockchain (genesis only)
+ *   2. await `persistence.load()` and apply the snapshot if one exists
+ *   3. install the auto-save wrappers on the singleton
+ *   4. seed demo data only when nothing was restored AND `SEED_DEMO_DATA=true`
+ *
+ * The exported `ready` promise resolves once steps 1–4 complete so callers (notably
+ * `server.js`) can defer accepting requests until the chain is fully bootstrapped.
+ */
+
 const config = require('../config');
 const logger = require('../utils/logger');
 const persistence = require('../services/persistence.service');
 const { generateWallet } = require('../services/wallet.service');
 const { Blockchain, Block, Transaction } = require('./blockchain');
 
+/** The single Blockchain instance shared across the API process. */
 const blockchain = new Blockchain(
   config.blockchain.difficulty,
   config.blockchain.miningReward

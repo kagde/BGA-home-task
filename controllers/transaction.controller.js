@@ -56,6 +56,10 @@ const addTransaction = (req, res, next) => {
   }
 };
 
+/**
+ * GET /api/transactions/pending
+ * Lists every transaction currently waiting to be mined into the next block.
+ */
 const getPendingTransactions = (req, res) => {
   sendSuccess(res, {
     pendingTransactions: blockchain.pendingTransactions,
@@ -63,6 +67,10 @@ const getPendingTransactions = (req, res) => {
   });
 };
 
+/**
+ * GET /api/transactions/all
+ * Lists every confirmed transaction across the chain, in chain order.
+ */
 const getAllTransactions = (req, res) => {
   const transactions = blockchain.getAllTransactions();
   sendSuccess(res, { transactions, count: transactions.length });
